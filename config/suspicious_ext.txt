@@ -1,0 +1,10 @@
+# High risk
+.exe
+.bat
+.cmd
+.pif
+
+# Medium risk
+.js
+.vbs
+.scr
