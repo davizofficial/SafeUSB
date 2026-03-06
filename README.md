@@ -1,35 +1,36 @@
-<h1 align="center">🔒 SafeUSB — USB Flash Drive Malware Scanner</h1>
+<h1 align="center">SafeUSB - USB Removable Storage Scanner</h1>
 <p align="center">
-  A lightweight terminal-based security tool for Windows. <br>
-  Scan USB drives for suspicious files and verify with VirusTotal.
+  A lightweight terminal-based security tool for Windows, Linux, and macOS. <br>
+  Scan removable drives for suspicious files and verify with VirusTotal.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.9%2B-success?style=flat-square">
-  <img src="https://img.shields.io/badge/Platform-Windows-blue?style=flat-square">
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square">
   <img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square">
 </p>
 
 ---
 
-## 📌 Overview
+## Overview
 
-SafeUSB helps users detect potentially malicious files on USB flash drives before they are opened. It scans for risky extensions, checks file hashes via VirusTotal, and logs every result with clear status and security tips. Designed for clarity, interactivity, and ease of use — no prior coding experience required.
-
----
-
-## 🚀 Features
-
-- ✅ Real-time flash drive detection  
-- 🔍 Scans for suspicious file extensions (customizable)  
-- ☁️ VirusTotal API integration for hash-based malware detection  
-- 📄 Log file creation with timestamps  
-- 🎨 Color-coded terminal output and progress animations  
-- 💡 Randomized security tips after each scan
+SafeUSB helps users detect potentially malicious files on removable drives before they are opened. It scans for risky extensions, checks file hashes via VirusTotal, and logs every result with clear status and security tips. Designed for clarity and ease of use - no prior coding experience required.
 
 ---
 
-## 🧰 Installation & Setup (Windows)
+## Features
+
+- Real-time removable drive detection  
+- Scans for suspicious file extensions (customizable)  
+- **VirusTotal API Integration**: Hash-based malware detection  
+- **Local Scan Fallback**: Performs scans even without an API key (flags suspicious extensions and large files)
+- **Color-Coded Terminal**: Green for scanning, Red for suspicious detections
+- Log file creation with timestamps  
+- Randomized security tips after each scan
+
+---
+
+## Installation & Setup
 
 ### Step 1: Install Python
 
@@ -72,12 +73,12 @@ Inside the project folder:
 
 ---
 
-### Step 4: Get Your VirusTotal API Key
+### Step 4: Get Your VirusTotal API Key (Optional)
 
-To enable file verification:
+To enable advanced file verification:
 1. Go to [https://www.virustotal.com/](https://www.virustotal.com/)
-2. Create an account → Visit profile → Copy Public API Key
-3. Save the key somewhere — you'll need it when scanning
+2. Create an account → Visit [API Key Profile](https://www.virustotal.com/gui/user/loadingh/apikey) → Copy Public API Key
+3. Save the key somewhere — you'll need it when scanning, or simply press Enter to skip and use **Local Scan Mode**.
 
 ---
 
@@ -91,15 +92,18 @@ python main.py
 Follow the on-screen instructions:
 - Plug in your USB flash drive
 - SafeUSB will detect and scan it
-- Enter your VirusTotal API key
-- Results will show in terminal and be saved to:
+- Enter your VirusTotal API key (optional)
+- Results will show in terminal with color coding:
+    - **Green**: Normal activity
+    - **Red**: Suspicious/Malicious findings
+- Results are saved to:
   ```
   logs/results.log
   ```
 
 ---
 
-## ⚙️ Customization
+## Customization
 
 ### Suspicious Extensions
 
@@ -120,7 +124,7 @@ Add or remove entries to adjust what file types are flagged.
 
 ---
 
-## 📄 Logging
+## Logging
 
 Every scan is logged in:
 ```
@@ -131,24 +135,24 @@ Includes:
 - Timestamp  
 - File path  
 - SHA256 hash  
-- VirusTotal verdict (OK / MALICIOUS / lookup failed)
+- VirusTotal verdict or Local Scan status
 
 ---
 
-## 🧠 USB Safety Tips
+## USB Safety Tips
 
 At the end of each scan, SafeUSB displays a random tip to promote safer handling of removable media.
 
 ---
 
-## 📜 License
+## License
 
 Licensed under the MIT License.  
 See the [LICENSE](LICENSE) file for details.
 
 ---
 
-## 👤 Author
+## Author
 
 **Daviz Arva** — Developer passionate about cybersecurity and clean terminal UX.  
 Project maintained on [GitHub](https://github.com/davizofficial/safeusb)
