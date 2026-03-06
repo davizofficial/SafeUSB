@@ -3,7 +3,7 @@ import hashlib
 
 def load_extensions(path):
     if not os.path.exists(path):
-        print(f"⚠️ Extension config not found: {path}")
+        print(f"Extension config not found: {path}")
         return []
     with open(path, 'r') as file:
         ext_list = [line.strip().lower() for line in file.readlines() if line.strip() and not line.startswith('#')]
@@ -21,5 +21,5 @@ def hash_file_sha256(file_path):
                 sha256_hash.update(byte_block)
         return sha256_hash.hexdigest()
     except Exception as e:
-        print(f"⚠️ Error hashing file {file_path}: {e}")
+        print(f"Error hashing file {file_path}: {e}")
         return None
