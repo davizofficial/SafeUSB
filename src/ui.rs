@@ -22,29 +22,37 @@ use crate::scanner::{run_scan, FindingSeverity, ScanEvent, ScanFinding};
 use crate::usb::{detect_usb_entries, DriveTracker, UsbEntry};
 use crate::virustotal::{ApiErrorKind, ValidationOutcome, VirusTotalClient};
 
+const INTER_FONT: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+
 const MAX_TABLE_ROWS: usize = 3000;
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(150);
 const MONITOR_INTERVAL: Duration = Duration::from_secs(2);
+
+const BG_OFF_WHITE: egui::Color32 = egui::Color32::from_rgb(250, 249, 245);
+const SURFACE_WHITE: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
+const SURFACE_GRAY: egui::Color32 = egui::Color32::from_rgb(242, 241, 237);
+const BORDER_GRAY: egui::Color32 = egui::Color32::from_rgb(220, 218, 212);
+const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(31, 41, 55);
+const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(107, 114, 128);
+const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(45, 52, 64);
 
 const API_GUIDE: &str = "\
 1. Click 'Create VirusTotal Account' and register your own account.
 2. Verify your email if requested, then sign in.
 3. Open your avatar/profile menu at the top right and select 'API key'.
 4. Copy your own API key, not a profile URL or another person's key.
-5. Paste it into SafeUSB and click 'Validate API Key'.
+5. Paste it into SafeUSB and click 'Validate & Continue'.
 6. After validation succeeds, select a drive and click 'Start Scan', or enable
-   automatic USB scanning. Alternatively, explicitly select local-only mode.
+   automatic USB scanning. Alternatively, select Local Scan Only.
 
 Your key is confidential and is kept in memory only while SafeUSB is running
 unless 'Remember Key' is enabled.
 Validation contacts VirusTotal's authenticated user endpoint. File lookups send
-SHA-256 hashes of risky-extension files, not file contents. A hash can still
-identify a file to VirusTotal. Only use online checks if this is acceptable.
+SHA-256 hashes of risky-extension files, not file contents.
 
-Requests are spaced at least 16 seconds apart, including validation. API limits
-may change. A quota or access error stops online requests for that client session.
-Fix the problem and validate again to retry. Unknown/no detections does NOT mean safe.
-Follow VirusTotal's terms, including Public API restrictions on commercial use.";
+Requests are spaced at least 16 seconds apart, including validation.
+A quota or access error stops online requests for that client session.
+Unknown or zero detections does NOT mean a file is safe.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanMode {
@@ -56,6 +64,12 @@ enum ScanMode {
 enum ActiveTab {
     Scan,
     Help,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetupStep {
+    ModeAndKey,
+    DriveAndScan,
 }
 
 struct ScanTask {
@@ -93,6 +107,7 @@ struct JsonLogRecord<'a, T: Serialize> {
 
 pub struct SafeUsbApp {
     active_tab: ActiveTab,
+    setup_step: SetupStep,
     is_admin_mode: bool,
     mode: ScanMode,
     api_key: String,
@@ -147,13 +162,14 @@ impl SafeUsbApp {
 
         let saved_key = load_api_key().unwrap_or_default();
         let key_status = if saved_key.is_empty() {
-            "Enter your API key and validate it, or select local-only mode.".to_string()
+            "Enter your VirusTotal API key or choose Local Scan Only to continue.".to_string()
         } else {
             "Saved API key loaded. Validating with VirusTotal...".to_string()
         };
 
         let mut app = Self {
             active_tab: ActiveTab::Scan,
+            setup_step: SetupStep::ModeAndKey,
             is_admin_mode: is_admin(),
             mode: ScanMode::Online,
             api_key: saved_key.clone(),
@@ -163,7 +179,7 @@ impl SafeUsbApp {
             selected_path: String::new(),
             key_status,
             monitor_status: "Monitoring external USB storage...".to_string(),
-            scan_status: "Select a drive. Do not open untrusted files during a scan.".to_string(),
+            scan_status: "Select a USB drive or folder to start scanning.".to_string(),
             notice: String::new(),
             log_path,
             tracker: DriveTracker::default(),
@@ -215,17 +231,16 @@ impl SafeUsbApp {
         self.validating = false;
         self.key_status = match self.mode {
             ScanMode::Local => {
-                "Local-only mode: extension heuristics, not antivirus verification.".to_string()
+                "Local-only mode: extension and heuristic checks without internet.".to_string()
             }
             ScanMode::Online => {
                 if self.validated_client.is_some() {
                     "API key validated.".to_string()
                 } else {
-                    "Validate your API key before scanning.".to_string()
+                    "Validate your VirusTotal API key before scanning.".to_string()
                 }
             }
         };
-        self.scan_attached_if_enabled();
     }
 
     fn validate_key(&mut self) {
@@ -285,11 +300,12 @@ impl SafeUsbApp {
             ValidationOutcome::Valid => {
                 self.validated_client = Some(client);
                 self.key_status =
-                    "API key validated. Automatic USB scanning is now active.".to_string();
+                    "API key validated. Automatic USB scanning is active.".to_string();
                 if self.remember_key {
                     let _ = save_api_key(&self.api_key);
                 }
                 self.auto_scan = true;
+                self.setup_step = SetupStep::DriveAndScan;
                 self.scan_attached_if_enabled();
             }
             ValidationOutcome::Error(err) => {
@@ -311,7 +327,8 @@ impl SafeUsbApp {
         self.api_key.clear();
         self.validated_client = None;
         self.auto_scan = false;
-        self.key_status = "Saved API key removed. Enter a new key and validate it.".to_string();
+        self.setup_step = SetupStep::ModeAndKey;
+        self.key_status = "Saved API key removed. Enter a new key or use Local Scan Only.".to_string();
     }
 
     fn toggle_monitor(&mut self) {
@@ -362,16 +379,14 @@ impl SafeUsbApp {
             client,
             stop,
         });
-        self.scan_status = format!("Queued: {display} ({} scan jobs)", self.jobs.len());
+        self.scan_status = format!("Queued: {display} ({} active)", self.jobs.len());
     }
 
     fn cancel_scans(&mut self) {
         for stop in self.jobs.values() {
             stop.store(true, Ordering::Relaxed);
         }
-        self.scan_status =
-            "Cancellation requested. An active network request may take up to 10 seconds to finish."
-                .to_string();
+        self.scan_status = "Cancellation requested...".to_string();
     }
 
     fn handle_drives(&mut self, entries: Vec<UsbEntry>) {
@@ -401,15 +416,9 @@ impl SafeUsbApp {
         }
 
         if self.detected_paths.is_empty() {
-            self.monitor_status = "Connected USB storage: no ready drives detected".to_string();
+            self.monitor_status = "No ready USB drives detected yet.".to_string();
         } else {
-            let joined = self
-                .detected_paths
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join(", ");
-            self.monitor_status = format!("Connected USB storage: {joined}");
+            self.monitor_status = format!("{} USB drive(s) ready.", self.detected_paths.len());
         }
 
         if self.auto_scan {
@@ -440,8 +449,9 @@ impl SafeUsbApp {
                     if let Some(current) = &self.validated_client {
                         if Arc::ptr_eq(current, &client) {
                             self.validated_client = None;
+                            self.setup_step = SetupStep::ModeAndKey;
                             self.key_status = format!(
-                                "{message}. Fix the issue and validate again, or choose local-only mode."
+                                "{message}. Fix the issue and validate again, or use Local Scan Only."
                             );
                         }
                     }
@@ -460,11 +470,10 @@ impl SafeUsbApp {
                 self.scan_status = format!("Scanning: {}", path.display());
             }
             ScanEvent::Progress { path, files } => {
-                self.scan_status = format!("{files} files visited - {path}");
+                self.scan_status = format!("{files} files checked - {path}");
             }
             ScanEvent::Lookup(path) => {
-                self.scan_status =
-                    format!("Waiting for VirusTotal reputation (API pacing applies): {path}");
+                self.scan_status = format!("Checking VirusTotal hash: {path}");
             }
             ScanEvent::Finding(finding) => {
                 self.results.push_back(finding);
@@ -479,17 +488,13 @@ impl SafeUsbApp {
                 let state = if summary.cancelled {
                     "Cancelled"
                 } else if summary.incomplete {
-                    "Finished (verification incomplete)"
+                    "Finished (incomplete)"
                 } else {
                     "Finished"
                 };
                 self.scan_status = format!(
-                    "{state}: {} - {} files, {} risky extensions, {} read errors, {} failed lookups. Not a safety guarantee.",
-                    summary.directory,
-                    summary.files,
-                    summary.flagged,
-                    summary.errors,
-                    summary.online_errors
+                    "{state}: {} files, {} flagged, {} read errors, {} unverified.",
+                    summary.files, summary.flagged, summary.errors, summary.online_errors
                 );
             }
         }
@@ -497,136 +502,164 @@ impl SafeUsbApp {
 
     fn render_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.heading(
+            ui.label(
                 egui::RichText::new("SafeUSB")
-                    .size(22.0)
+                    .size(20.0)
                     .strong()
-                    .color(egui::Color32::from_rgb(241, 245, 249)),
+                    .color(TEXT_PRIMARY),
             );
             ui.add_space(6.0);
-            if self.is_admin_mode {
-                ui.label(
-                    egui::RichText::new("Administrator")
-                        .small()
-                        .strong()
-                        .color(egui::Color32::from_rgb(74, 222, 128)),
-                );
+            let role_text = if self.is_admin_mode {
+                "Administrator"
             } else {
-                ui.label(
-                    egui::RichText::new("Standard User")
-                        .small()
-                        .color(egui::Color32::from_rgb(251, 191, 36)),
-                );
-                #[cfg(target_os = "windows")]
-                if ui.button("Restart as Administrator").clicked() {
-                    if restart_as_admin() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    } else {
-                        self.notice = "Could not restart as Administrator. Ensure you accept the Windows UAC prompt.".to_string();
-                    }
+                "Standard User"
+            };
+            let role_color = if self.is_admin_mode {
+                egui::Color32::from_rgb(22, 101, 52)
+            } else {
+                TEXT_MUTED
+            };
+            ui.label(egui::RichText::new(role_text).small().color(role_color));
+
+            #[cfg(target_os = "windows")]
+            if !self.is_admin_mode && ui.small_button("Run as Admin").clicked() {
+                if restart_as_admin() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    self.notice =
+                        "Could not restart as Administrator. Accept the Windows UAC prompt."
+                            .to_string();
                 }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .hyperlink_to("github.com/davizofficial", "https://github.com/davizofficial")
-                    .clicked()
-                {
-                    let _ = open::that("https://github.com/davizofficial");
-                }
-                ui.label(
-                    egui::RichText::new("Developed by")
-                        .small()
-                        .color(egui::Color32::from_rgb(148, 163, 184)),
-                );
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Help, "Guide");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Scan, "Scanner");
             });
         });
 
         let _ = ctx;
-        ui.add_space(2.0);
-        ui.label(
-            egui::RichText::new(
-                "Additional USB scanner, not an antivirus or execution blocker. Keep real-time protection enabled.",
-            )
-            .small()
-            .color(egui::Color32::from_rgb(248, 113, 113)),
-        );
+        ui.add_space(4.0);
+        ui.separator();
         ui.add_space(8.0);
-
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.active_tab, ActiveTab::Scan, "Scan");
-            ui.selectable_value(&mut self.active_tab, ActiveTab::Help, "API & Security Guide");
-        });
-        ui.add_space(6.0);
     }
 
     fn render_scan_tab(&mut self, ui: &mut egui::Ui) {
-        let busy = self.is_busy();
+        if self.setup_step == SetupStep::ModeAndKey || !self.is_ready() {
+            self.render_setup_step(ui);
+        } else {
+            self.render_drive_and_scan_step(ui);
+        }
+    }
 
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal(|ui| {
-                    let prev_mode = self.mode;
-                    ui.radio_value(&mut self.mode, ScanMode::Online, "VirusTotal + local checks");
-                    ui.radio_value(&mut self.mode, ScanMode::Local, "Local Scan Only");
-                    if self.mode != prev_mode {
-                        self.on_mode_changed();
-                    }
+    fn render_setup_step(&mut self, ui: &mut egui::Ui) {
+        let busy = self.is_busy();
+        ui.vertical_centered(|ui| {
+            ui.add_space(16.0);
+            ui.set_max_width(640.0);
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new("Step 1: Choose Protection Mode")
+                        .size(16.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Verify suspicious files with VirusTotal or scan locally without internet.",
+                    )
+                    .small()
+                    .color(TEXT_MUTED),
+                );
+                ui.add_space(10.0);
+
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal(|ui| {
+                        let prev = self.mode;
+                        ui.radio_value(&mut self.mode, ScanMode::Online, "VirusTotal + Local Scan");
+                        ui.add_space(12.0);
+                        ui.radio_value(&mut self.mode, ScanMode::Local, "Local Scan Only");
+                        if self.mode != prev {
+                            self.on_mode_changed();
+                        }
+                    });
                 });
 
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("API Key:");
-                    let entry_enabled = self.mode == ScanMode::Online;
-                    ui.add_enabled_ui(entry_enabled, |ui| {
+                ui.add_space(10.0);
+
+                if self.mode == ScanMode::Online {
+                    ui.label(egui::RichText::new("VirusTotal API Key").small().strong().color(TEXT_PRIMARY));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
                         let edit = egui::TextEdit::singleline(&mut self.api_key)
                             .password(!self.show_key)
-                            .hint_text("Paste VirusTotal API key")
-                            .desired_width(260.0);
+                            .hint_text("Paste your VirusTotal API key")
+                            .desired_width(340.0);
                         if ui.add(edit).changed() {
                             self.on_key_changed();
                         }
                         ui.checkbox(&mut self.show_key, "Show");
-
-                        let can_validate = !self.api_key.trim().is_empty() && !self.validating;
-                        if ui
-                            .add_enabled(can_validate, egui::Button::new("Validate API Key"))
-                            .clicked()
-                        {
-                            self.validate_key();
-                        }
-                        ui.checkbox(&mut self.remember_key, "Remember Key");
                     });
 
-                    if ui
-                        .add_enabled(
-                            !self.api_key.trim().is_empty(),
-                            egui::Button::new("Forget Key"),
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.remember_key, "Remember key on this device");
+                    });
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let can_validate = !self.api_key.trim().is_empty() && !self.validating;
+                        if primary_button(ui, "Validate & Continue", can_validate).clicked() {
+                            self.validate_key();
+                        }
+                        if !self.api_key.trim().is_empty() && ui.button("Forget Key").clicked() {
+                            self.forget_key();
+                        }
+                        if ui.button("How to get an API key").clicked() {
+                            self.active_tab = ActiveTab::Help;
+                        }
+                    });
+                } else {
+                    ui.label(
+                        egui::RichText::new(
+                            "Offline mode flags risky extensions, autorun.inf, and double-extension disguises.",
                         )
+                        .small()
+                        .color(TEXT_MUTED),
+                    );
+                    ui.add_space(10.0);
+                    if primary_button(ui, "Continue to Drive Selection", true).clicked() {
+                        self.setup_step = SetupStep::DriveAndScan;
+                    }
+                }
+
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(&self.key_status).small().color(TEXT_MUTED));
+            });
+        });
+    }
+
+    fn render_drive_and_scan_step(&mut self, ui: &mut egui::Ui) {
+        let busy = self.is_busy();
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let mode_label = match self.mode {
+                    ScanMode::Online => "Mode: VirusTotal + Local (Validated)",
+                    ScanMode::Local => "Mode: Local Scan Only",
+                };
+                ui.label(egui::RichText::new(mode_label).small().strong().color(TEXT_PRIMARY));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Change Mode / Key"))
                         .clicked()
                     {
-                        self.forget_key();
-                    }
-                    if ui.button("API Guide").clicked() {
-                        self.active_tab = ActiveTab::Help;
+                        self.setup_step = SetupStep::ModeAndKey;
                     }
                 });
             });
-
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(&self.key_status)
-                    .small()
-                    .color(egui::Color32::from_rgb(203, 213, 225)),
-            );
-            ui.label(
-                egui::RichText::new(
-                    "Local checks flag configured risky extensions. Online checks look up those SHA-256 hashes only.",
-                )
-                .small()
-                .color(egui::Color32::from_rgb(148, 163, 184)),
-            );
         });
 
         ui.add_space(8.0);
@@ -634,14 +667,25 @@ impl SafeUsbApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label("Drive / folder:");
+                ui.label(
+                    egui::RichText::new("Step 2: Select USB Drive or Folder")
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(&self.monitor_status).small().color(TEXT_MUTED));
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("drive_picker")
                     .selected_text(if self.selected_path.is_empty() {
-                        "Select detected drive..."
+                        "Select detected USB drive..."
                     } else {
                         &self.selected_path
                     })
-                    .width(280.0)
+                    .width(340.0)
                     .show_ui(ui, |ui| {
                         for path in &self.detected_paths {
                             let text = path.to_string_lossy().into_owned();
@@ -649,7 +693,7 @@ impl SafeUsbApp {
                         }
                     });
 
-                if ui.button("Browse").clicked() {
+                if ui.button("Browse Folder").clicked() {
                     if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                         self.selected_path = folder.to_string_lossy().into_owned();
                     }
@@ -657,23 +701,30 @@ impl SafeUsbApp {
 
                 let can_start =
                     self.is_ready() && !self.selected_path.trim().is_empty() && !busy;
-                if ui
-                    .add_enabled(can_start, egui::Button::new("Start Scan"))
-                    .clicked()
-                {
+                if primary_button(ui, "Start Scan", can_start).clicked() {
                     self.enqueue(PathBuf::from(&self.selected_path));
                 }
 
-                if ui
-                    .add_enabled(busy, egui::Button::new("Cancel Scans & Queue"))
-                    .clicked()
-                {
+                if busy && ui.button("Cancel Scan").clicked() {
                     self.cancel_scans();
                 }
             });
 
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
+                if ui
+                    .checkbox(
+                        &mut self.auto_scan,
+                        "Automatically scan connected USB drives",
+                    )
+                    .changed()
+                {
+                    if self.auto_scan {
+                        self.scan_attached_if_enabled();
+                    }
+                }
+
+                ui.add_space(12.0);
                 let monitor_label = if self.monitor_enabled.load(Ordering::Relaxed) {
                     "Pause Monitoring"
                 } else {
@@ -682,41 +733,15 @@ impl SafeUsbApp {
                 if ui.button(monitor_label).clicked() {
                     self.toggle_monitor();
                 }
-
-                if ui
-                    .checkbox(
-                        &mut self.auto_scan,
-                        "Automatically scan connected USB drives",
-                    )
-                    .changed()
-                {
-                    if self.auto_scan && !self.is_ready() {
-                        self.auto_scan = false;
-                        self.key_status =
-                            "Validate an API key or select local-only mode before enabling automatic scanning."
-                                .to_string();
-                    } else {
-                        self.scan_attached_if_enabled();
-                    }
-                }
             });
 
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(&self.monitor_status)
-                    .small()
-                    .color(egui::Color32::from_rgb(148, 163, 184)),
-            );
-            ui.label(
-                egui::RichText::new(&self.scan_status)
-                    .small()
-                    .color(egui::Color32::from_rgb(226, 232, 240)),
-            );
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(&self.scan_status).small().color(TEXT_PRIMARY));
             if !self.notice.is_empty() {
                 ui.label(
                     egui::RichText::new(&self.notice)
                         .small()
-                        .color(egui::Color32::from_rgb(248, 113, 113)),
+                        .color(egui::Color32::from_rgb(185, 28, 28)),
                 );
             }
         });
@@ -726,30 +751,30 @@ impl SafeUsbApp {
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Clear Table").clicked() {
+            if ui.button("Clear Results").clicked() {
                 self.results.clear();
             }
             ui.label(
                 egui::RichText::new(format!(
-                    "Log: {} (Table retains latest {} findings)",
+                    "Log: {} (showing latest {} rows)",
                     self.log_path.display(),
                     MAX_TABLE_ROWS
                 ))
                 .small()
-                .color(egui::Color32::from_rgb(148, 163, 184)),
+                .color(TEXT_MUTED),
             );
         });
     }
 
     fn render_results_table(&self, ui: &mut egui::Ui) {
-        let available_height = (ui.available_height() - 40.0).max(160.0);
+        let available_height = (ui.available_height() - 36.0).max(150.0);
         card_frame().show(ui, |ui| {
             TableBuilder::new(ui)
                 .striped(true)
                 .resizable(true)
                 .max_scroll_height(available_height)
-                .column(Column::initial(360.0).at_least(120.0))
-                .column(Column::initial(180.0).at_least(100.0))
+                .column(Column::initial(310.0).at_least(120.0))
+                .column(Column::initial(190.0).at_least(100.0))
                 .column(Column::remainder().at_least(150.0))
                 .header(24.0, |mut header| {
                     header.col(|ui| {
@@ -767,13 +792,13 @@ impl SafeUsbApp {
                         let finding = &self.results[row.index()];
                         let color = severity_color(finding.severity);
                         row.col(|ui| {
-                            ui.label(egui::RichText::new(&finding.path).color(color));
+                            ui.label(egui::RichText::new(&finding.path).color(TEXT_PRIMARY));
                         });
                         row.col(|ui| {
                             ui.label(egui::RichText::new(&finding.status).strong().color(color));
                         });
                         row.col(|ui| {
-                            ui.label(egui::RichText::new(&finding.detail).color(color));
+                            ui.label(egui::RichText::new(&finding.detail).color(TEXT_MUTED));
                         });
                     });
                 });
@@ -783,6 +808,13 @@ impl SafeUsbApp {
     fn render_help_tab(&self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.label(
+                egui::RichText::new("API & Security Guide")
+                    .size(16.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button("Create VirusTotal Account").clicked() {
                     let _ = open::that("https://www.virustotal.com/gui/join-us");
@@ -790,14 +822,14 @@ impl SafeUsbApp {
                 if ui.button("Sign In to VirusTotal").clicked() {
                     let _ = open::that("https://www.virustotal.com/gui/sign-in");
                 }
-                if ui.button("Developer GitHub (davizofficial)").clicked() {
+                if ui.button("Developer GitHub").clicked() {
                     let _ = open::that("https://github.com/davizofficial");
                 }
             });
             ui.add_space(8.0);
 
             egui::ScrollArea::vertical()
-                .max_height(320.0)
+                .max_height(280.0)
                 .show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut API_GUIDE.to_string())
@@ -809,14 +841,11 @@ impl SafeUsbApp {
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(
-                    "Before opening files: enable Microsoft Defender real-time protection and turn off AutoPlay. \
-                     Reliable execution restrictions require administrator-designed and tested App Control for Business/WDAC \
-                     or AppLocker policies. SafeUSB does not install policies, quarantine files, or stop processes. \
-                     It does not protect against devices impersonating keyboards (BadUSB). \
-                     Monitoring runs only while this application is open; no service or startup task is installed.",
+                    "Keep OS real-time antivirus enabled and disable AutoPlay. SafeUSB scans drives \
+                     before you open files, but does not install kernel policies or block BadUSB devices.",
                 )
                 .small()
-                .color(egui::Color32::from_rgb(148, 163, 184)),
+                .color(TEXT_MUTED),
             );
 
             #[cfg(target_os = "windows")]
@@ -838,13 +867,19 @@ impl SafeUsbApp {
 impl eframe::App for SafeUsbApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
-        egui::CentralPanel::default().show(ctx, |ui| {
-            self.render_header(ui, ctx);
-            match self.active_tab {
-                ActiveTab::Scan => self.render_scan_tab(ui),
-                ActiveTab::Help => self.render_help_tab(ui),
-            }
-        });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_OFF_WHITE)
+                    .inner_margin(egui::Margin::same(16.0)),
+            )
+            .show(ctx, |ui| {
+                self.render_header(ui, ctx);
+                match self.active_tab {
+                    ActiveTab::Scan => self.render_scan_tab(ui),
+                    ActiveTab::Help => self.render_help_tab(ui),
+                }
+            });
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -859,32 +894,77 @@ impl eframe::App for SafeUsbApp {
     }
 }
 
+fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+    let button = egui::Button::new(
+        egui::RichText::new(label)
+            .color(egui::Color32::WHITE)
+            .strong(),
+    )
+    .fill(if enabled {
+        ACCENT_DARK
+    } else {
+        egui::Color32::from_rgb(180, 182, 186)
+    });
+    ui.add_enabled(enabled, button)
+}
+
 fn apply_modern_style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "inter".to_string(),
+        egui::FontData::from_static(INTER_FONT),
+    );
+    if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        family.insert(0, "inter".to_string());
+    }
+    ctx.set_fonts(fonts);
+
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.window_margin = egui::Margin::same(14.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.interact_size = egui::vec2(40.0, 24.0);
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::new(14.0, egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::new(13.5, egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::new(12.0, egui::FontFamily::Proportional),
+    );
 
-    let mut visuals = egui::Visuals::dark();
-    let rounding = egui::Rounding::same(5.0);
+    let mut visuals = egui::Visuals::light();
+    let rounding = egui::Rounding::same(6.0);
     visuals.window_rounding = rounding;
-    visuals.panel_fill = egui::Color32::from_rgb(15, 18, 24);
-    visuals.extreme_bg_color = egui::Color32::from_rgb(11, 13, 18);
-    visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(22, 26, 34);
-    visuals.widgets.noninteractive.bg_stroke =
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(42, 49, 62));
+    visuals.panel_fill = BG_OFF_WHITE;
+    visuals.extreme_bg_color = SURFACE_WHITE;
+    visuals.faint_bg_color = SURFACE_GRAY;
+
+    visuals.widgets.noninteractive.bg_fill = SURFACE_GRAY;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_GRAY);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.noninteractive.rounding = rounding;
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(31, 37, 48);
-    visuals.widgets.inactive.bg_stroke =
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(52, 60, 74));
+
+    visuals.widgets.inactive.bg_fill = SURFACE_GRAY;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER_GRAY);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.5_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.rounding = rounding;
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(42, 50, 65);
-    visuals.widgets.hovered.bg_stroke =
-        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(80, 110, 160));
+
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(230, 228, 222);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT_DARK);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, TEXT_PRIMARY);
     visuals.widgets.hovered.rounding = rounding;
-    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(37, 99, 235);
+
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(218, 216, 210);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT_DARK);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5_f32, TEXT_PRIMARY);
     visuals.widgets.active.rounding = rounding;
-    visuals.selection.bg_fill = egui::Color32::from_rgb(37, 99, 235);
+
+    visuals.selection.bg_fill = ACCENT_DARK;
+    visuals.selection.stroke = egui::Stroke::new(1.5_f32, egui::Color32::WHITE);
 
     style.visuals = visuals;
     ctx.set_style(style);
@@ -892,18 +972,18 @@ fn apply_modern_style(ctx: &egui::Context) {
 
 fn card_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(egui::Color32::from_rgb(22, 26, 34))
-        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(42, 49, 62)))
-        .rounding(egui::Rounding::same(6.0))
-        .inner_margin(egui::Margin::same(12.0))
+        .fill(SURFACE_WHITE)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER_GRAY))
+        .rounding(egui::Rounding::same(8.0))
+        .inner_margin(egui::Margin::same(14.0))
 }
 
 fn severity_color(severity: FindingSeverity) -> egui::Color32 {
     match severity {
-        FindingSeverity::Malicious => egui::Color32::from_rgb(248, 113, 113),
-        FindingSeverity::Suspicious => egui::Color32::from_rgb(251, 146, 60),
-        FindingSeverity::Warning => egui::Color32::from_rgb(251, 191, 36),
-        FindingSeverity::Clean => egui::Color32::from_rgb(74, 222, 128),
+        FindingSeverity::Malicious => egui::Color32::from_rgb(185, 28, 28),
+        FindingSeverity::Suspicious => egui::Color32::from_rgb(194, 65, 12),
+        FindingSeverity::Warning => egui::Color32::from_rgb(161, 98, 7),
+        FindingSeverity::Clean => egui::Color32::from_rgb(21, 128, 61),
     }
 }
 
