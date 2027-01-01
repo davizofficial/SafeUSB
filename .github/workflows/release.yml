@@ -88,12 +88,12 @@ jobs:
           cp target/debian/*.deb dist/SafeUSB-linux-x86_64.deb
       - name: Build AppImage
         run: |
-          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps AppDir/usr/share/icons/hicolor/128x128/apps
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps AppDir/usr/share/icons/hicolor/256x256/apps
           cp target/release/safeusb AppDir/usr/bin/safeusb
           cp flatpak/io.github.davizofficial.SafeUSB.desktop AppDir/safeusb.desktop
           cp flatpak/io.github.davizofficial.SafeUSB.png AppDir/io.github.davizofficial.SafeUSB.png
           cp flatpak/io.github.davizofficial.SafeUSB.svg AppDir/io.github.davizofficial.SafeUSB.svg
-          cp flatpak/io.github.davizofficial.SafeUSB.png AppDir/usr/share/icons/hicolor/128x128/apps/io.github.davizofficial.SafeUSB.png
+          cp flatpak/io.github.davizofficial.SafeUSB.png AppDir/usr/share/icons/hicolor/256x256/apps/io.github.davizofficial.SafeUSB.png
           cp flatpak/io.github.davizofficial.SafeUSB.svg AppDir/usr/share/icons/hicolor/scalable/apps/io.github.davizofficial.SafeUSB.svg
           cp flatpak/io.github.davizofficial.SafeUSB.desktop AppDir/usr/share/applications/safeusb.desktop
           printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/safeusb" "$@"\n' > AppDir/AppRun
