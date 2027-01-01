@@ -22,7 +22,7 @@ egui_extras = "0.29"
 hex = "0.4"
 open = "5.3"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
+rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
