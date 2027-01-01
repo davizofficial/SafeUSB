@@ -93,47 +93,9 @@ jobs:
           name: linux-x86_64
           path: dist/*
 
-  build-macos:
-    needs: test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin,aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - name: Build universal macOS binary
-        run: |
-          cargo build --release --target x86_64-apple-darwin
-          cargo build --release --target aarch64-apple-darwin
-          mkdir -p dist/SafeUSB.app/Contents/MacOS dist/SafeUSB.app/Contents/Resources
-          lipo -create \
-            target/x86_64-apple-darwin/release/safeusb \
-            target/aarch64-apple-darwin/release/safeusb \
-            -output dist/SafeUSB.app/Contents/MacOS/safeusb
-          cat << 'EOF' > dist/SafeUSB.app/Contents/Info.plist
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleExecutable</key><string>safeusb</string>
-            <key>CFBundleIdentifier</key><string>io.github.davizofficial.SafeUSB</string>
-            <key>CFBundleName</key><string>SafeUSB</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>0.1.0</string>
-            <key>NSHighResolutionCapable</key><true/>
-          </dict>
-          </plist>
-          EOF
-          hdiutil create -volname "SafeUSB" -srcfolder dist/SafeUSB.app -ov -format UDZO dist/SafeUSB-macos-universal.dmg
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-universal
-          path: dist/SafeUSB-macos-universal.dmg
-
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-linux, build-macos]
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
