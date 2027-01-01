@@ -12,6 +12,7 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use serde::Serialize;
 
+use crate::config::load_extensions;
 use crate::credentials::{delete_settings, load_api_key, save_api_key};
 use crate::paths::gui_log_path;
 use crate::scanner::{run_scan, FindingSeverity, ScanEvent, ScanFinding};
