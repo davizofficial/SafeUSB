@@ -13,6 +13,7 @@ priority = "optional"
 assets = [
     ["target/release/safeusb", "usr/bin/safeusb", "755"],
     ["flatpak/io.github.davizofficial.SafeUSB.desktop", "usr/share/applications/io.github.davizofficial.SafeUSB.desktop", "644"],
+    ["flatpak/io.github.davizofficial.SafeUSB.png", "usr/share/icons/hicolor/256x256/apps/io.github.davizofficial.SafeUSB.png", "644"],
     ["config/suspicious_ext.txt", "etc/safeusb/suspicious_ext.txt", "644"],
 ]
 
@@ -38,6 +39,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
