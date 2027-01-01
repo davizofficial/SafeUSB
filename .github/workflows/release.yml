@@ -81,8 +81,25 @@ jobs:
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir dist/SafeUSB-linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist/*
+
+  build-flatpak:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Flatpak builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
       - name: Build Flatpak bundle
         run: |
+          mkdir -p dist
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08 org.freedesktop.Sdk.Extension.rust-stable//24.08
           cargo vendor vendor
@@ -92,12 +109,12 @@ jobs:
           flatpak build-bundle flatpak-repo dist/SafeUSB-linux-x86_64.flatpak io.github.davizofficial.SafeUSB
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-x86_64
-          path: dist/*
+          name: linux-flatpak-x86_64
+          path: dist/SafeUSB-linux-x86_64.flatpak
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, build-flatpak]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
