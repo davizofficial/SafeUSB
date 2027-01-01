@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.davizofficial.SafeUSB</id>
+  <name>SafeUSB</name>
+  <summary>Cross-platform USB removable storage scanner</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      SafeUSB scans removable USB drives for configured risky file extensions and verifies
+      SHA-256 file hashes against VirusTotal without uploading file contents.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.davizofficial.SafeUSB.desktop</launchable>
+  <url type="homepage">https://github.com/davizofficial/safeusb</url>
+</component>
