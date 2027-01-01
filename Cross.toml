@@ -1,0 +1,10 @@
+[target.x86_64-unknown-linux-gnu]
+pre-build = [
+    "dpkg --add-architecture $CROSS_DEB_ARCH || true",
+    "apt-get update && apt-get install --assume-yes libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev pkg-config",
+]
+
+[target.x86_64-pc-windows-gnu]
+pre-build = [
+    "apt-get update && apt-get install --assume-yes mingw-w64",
+]
