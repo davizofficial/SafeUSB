@@ -21,34 +21,33 @@ permissions:
   contents: write
 
 jobs:
-  test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    if: >-
-      github.event_name == 'push' ||
-      inputs.target == 'all' ||
-      (matrix.os == 'windows-latest' && inputs.target == 'windows') ||
-      (matrix.os == 'ubuntu-latest' && inputs.target != 'windows')
-    runs-on: ${{ matrix.os }}
+  test-linux:
+    if: github.event_name == 'push' || inputs.target != 'windows'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux GUI dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev pkg-config
       - name: Run unit tests
         run: cargo test
 
+  test-windows:
+    if: github.event_name == 'push' || inputs.target == 'windows' || inputs.target == 'all'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests
+        run: cargo test
+
   build-windows:
-    needs: test
-    if: >-
-      always() &&
-      needs.test.result == 'success' &&
-      (github.event_name == 'push' || inputs.target == 'windows' || inputs.target == 'all')
+    needs: test-windows
+    if: github.event_name == 'push' || inputs.target == 'windows' || inputs.target == 'all'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,11 +66,8 @@ jobs:
           path: dist/SafeUSB-windows-x86_64.exe
 
   build-linux:
-    needs: test
-    if: >-
-      always() &&
-      needs.test.result == 'success' &&
-      (github.event_name == 'push' || inputs.target == 'linux-deb-appimage' || inputs.target == 'all')
+    needs: test-linux
+    if: github.event_name == 'push' || inputs.target == 'linux-deb-appimage' || inputs.target == 'all'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -111,11 +107,8 @@ jobs:
           path: dist/*
 
   build-flatpak:
-    needs: test
-    if: >-
-      always() &&
-      needs.test.result == 'success' &&
-      (github.event_name == 'push' || inputs.target == 'linux-flatpak' || inputs.target == 'all')
+    needs: test-linux
+    if: github.event_name == 'push' || inputs.target == 'linux-flatpak' || inputs.target == 'all'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
