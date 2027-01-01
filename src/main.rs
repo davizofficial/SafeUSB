@@ -18,10 +18,15 @@ fn main() -> eframe::Result<()> {
         "SafeUSB - USB Storage Scanner"
     };
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([960.0, 680.0])
+        .with_min_inner_size([780.0, 560.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/safeusb-256.png")) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([960.0, 680.0])
-            .with_min_inner_size([780.0, 560.0]),
+        viewport,
         ..Default::default()
     };
 
