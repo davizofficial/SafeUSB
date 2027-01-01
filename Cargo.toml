@@ -6,6 +6,8 @@ description = "Cross-platform USB removable storage scanner with VirusTotal hash
 license = "MIT"
 
 [package.metadata.deb]
+maintainer = "Daviz Arva <davizofficial@users.noreply.github.com>"
+extended-description = "SafeUSB scans removable USB drives for risky file extensions, autorun.inf, and double-extension disguises, then verifies SHA-256 hashes against VirusTotal without uploading file contents."
 section = "utils"
 priority = "optional"
 assets = [
