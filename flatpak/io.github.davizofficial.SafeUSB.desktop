@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SafeUSB
+Comment=Scan removable USB drives for risky files and verify hashes with VirusTotal
+Exec=safeusb
+Icon=safeusb
+Terminal=false
+Categories=Utility;Security;
+Keywords=usb;scanner;virustotal;security;
