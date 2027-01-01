@@ -12,7 +12,9 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use serde::Serialize;
 
-use crate::admin::{is_admin, restart_as_admin};
+use crate::admin::is_admin;
+#[cfg(target_os = "windows")]
+use crate::admin::restart_as_admin;
 use crate::config::load_extensions;
 use crate::credentials::{delete_settings, load_api_key, save_api_key};
 use crate::paths::gui_log_path;
@@ -70,10 +72,7 @@ enum AppEvent {
         outcome: ValidationOutcome,
     },
     Drives(Vec<UsbEntry>),
-    Scan {
-        identity: PathBuf,
-        event: ScanEvent,
-    },
+    Scan(ScanEvent),
     OnlineDisabled {
         client: Arc<VirusTotalClient>,
         message: String,
@@ -436,7 +435,7 @@ impl SafeUsbApp {
                         self.handle_drives(entries);
                     }
                 }
-                AppEvent::Scan { event, .. } => self.handle_scan_event(event),
+                AppEvent::Scan(event) => self.handle_scan_event(event),
                 AppEvent::OnlineDisabled { client, message } => {
                     if let Some(current) = &self.validated_client {
                         if Arc::ptr_eq(current, &client) {
@@ -873,15 +872,15 @@ fn apply_modern_style(ctx: &egui::Context) {
     visuals.extreme_bg_color = egui::Color32::from_rgb(11, 13, 18);
     visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(22, 26, 34);
     visuals.widgets.noninteractive.bg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(42, 49, 62));
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(42, 49, 62));
     visuals.widgets.noninteractive.rounding = rounding;
     visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(31, 37, 48);
     visuals.widgets.inactive.bg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(52, 60, 74));
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(52, 60, 74));
     visuals.widgets.inactive.rounding = rounding;
     visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(42, 50, 65);
     visuals.widgets.hovered.bg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(80, 110, 160));
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(80, 110, 160));
     visuals.widgets.hovered.rounding = rounding;
     visuals.widgets.active.bg_fill = egui::Color32::from_rgb(37, 99, 235);
     visuals.widgets.active.rounding = rounding;
@@ -894,7 +893,7 @@ fn apply_modern_style(ctx: &egui::Context) {
 fn card_frame() -> egui::Frame {
     egui::Frame::none()
         .fill(egui::Color32::from_rgb(22, 26, 34))
-        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(42, 49, 62)))
+        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(42, 49, 62)))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(egui::Margin::same(12.0))
 }
@@ -954,10 +953,7 @@ fn spawn_worker_thread(
                 continue;
             };
             let directory_str = task.path.to_string_lossy().into_owned();
-            let _ = tx.send(AppEvent::Scan {
-                identity: task.identity.clone(),
-                event: ScanEvent::Started(task.path.clone()),
-            });
+            let _ = tx.send(AppEvent::Scan(ScanEvent::Started(task.path.clone())));
             ctx.request_repaint();
 
             let mut last_progress = Instant::now() - PROGRESS_THROTTLE;
@@ -984,10 +980,7 @@ fn spawn_worker_thread(
                         }
                     }
 
-                    let _ = tx.send(AppEvent::Scan {
-                        identity: task.identity.clone(),
-                        event,
-                    });
+                    let _ = tx.send(AppEvent::Scan(event));
                     ctx.request_repaint();
                 },
             );
@@ -998,10 +991,7 @@ fn spawn_worker_thread(
                     let _ = tx.send(AppEvent::LogError(err));
                 }
             }
-            let _ = tx.send(AppEvent::Scan {
-                identity: task.identity.clone(),
-                event: summary_event,
-            });
+            let _ = tx.send(AppEvent::Scan(summary_event));
 
             if let Some(client) = &task.client {
                 if let Some(err) = client.disabled_error() {
