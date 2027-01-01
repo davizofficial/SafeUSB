@@ -103,7 +103,6 @@ cross build --release --target x86_64-unknown-linux-gnu
 Push a version tag (e.g. `v0.1.0`) or trigger **Release Build** manually in GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) to build:
 * **Windows**: `SafeUSB-windows-x86_64.exe`
 * **Linux**: `SafeUSB-linux-x86_64`, `.deb`, `.AppImage`, and `.flatpak` (using [flatpak/io.github.davizofficial.SafeUSB.yml](flatpak/io.github.davizofficial.SafeUSB.yml))
-* **macOS**: `SafeUSB-macos-universal.dmg` (Intel + Apple Silicon)
 
 ---
 
