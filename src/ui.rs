@@ -27,6 +27,7 @@ const INTER_FONT: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const MAX_TABLE_ROWS: usize = 3000;
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(150);
 const MONITOR_INTERVAL: Duration = Duration::from_secs(2);
+const MOTION_DURATION_SECS: f32 = 0.75;
 
 const BG_OFF_WHITE: egui::Color32 = egui::Color32::from_rgb(250, 249, 245);
 const SURFACE_WHITE: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
@@ -108,6 +109,7 @@ struct JsonLogRecord<'a, T: Serialize> {
 pub struct SafeUsbApp {
     active_tab: ActiveTab,
     setup_step: SetupStep,
+    transition_start: Instant,
     is_admin_mode: bool,
     mode: ScanMode,
     api_key: String,
@@ -170,6 +172,7 @@ impl SafeUsbApp {
         let mut app = Self {
             active_tab: ActiveTab::Scan,
             setup_step: SetupStep::ModeAndKey,
+            transition_start: Instant::now(),
             is_admin_mode: is_admin(),
             mode: ScanMode::Online,
             api_key: saved_key.clone(),
@@ -210,6 +213,20 @@ impl SafeUsbApp {
 
     fn is_busy(&self) -> bool {
         !self.jobs.is_empty()
+    }
+
+    fn set_setup_step(&mut self, step: SetupStep) {
+        if self.setup_step != step {
+            self.setup_step = step;
+            self.transition_start = Instant::now();
+        }
+    }
+
+    fn set_active_tab(&mut self, tab: ActiveTab) {
+        if self.active_tab != tab {
+            self.active_tab = tab;
+            self.transition_start = Instant::now();
+        }
     }
 
     fn on_key_changed(&mut self) {
@@ -305,7 +322,7 @@ impl SafeUsbApp {
                     let _ = save_api_key(&self.api_key);
                 }
                 self.auto_scan = true;
-                self.setup_step = SetupStep::DriveAndScan;
+                self.set_setup_step(SetupStep::DriveAndScan);
                 self.scan_attached_if_enabled();
             }
             ValidationOutcome::Error(err) => {
@@ -327,7 +344,7 @@ impl SafeUsbApp {
         self.api_key.clear();
         self.validated_client = None;
         self.auto_scan = false;
-        self.setup_step = SetupStep::ModeAndKey;
+        self.set_setup_step(SetupStep::ModeAndKey);
         self.key_status = "Saved API key removed. Enter a new key or use Local Scan Only.".to_string();
     }
 
@@ -449,7 +466,7 @@ impl SafeUsbApp {
                     if let Some(current) = &self.validated_client {
                         if Arc::ptr_eq(current, &client) {
                             self.validated_client = None;
-                            self.setup_step = SetupStep::ModeAndKey;
+                            self.set_setup_step(SetupStep::ModeAndKey);
                             self.key_status = format!(
                                 "{message}. Fix the issue and validate again, or use Local Scan Only."
                             );
@@ -533,8 +550,12 @@ impl SafeUsbApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Help, "Guide");
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Scan, "Scanner");
+                let mut tab = self.active_tab;
+                if ui.selectable_value(&mut tab, ActiveTab::Help, "Guide").clicked()
+                    || ui.selectable_value(&mut tab, ActiveTab::Scan, "Scanner").clicked()
+                {
+                    self.set_active_tab(tab);
+                }
             });
         });
 
@@ -617,7 +638,7 @@ impl SafeUsbApp {
                             self.forget_key();
                         }
                         if ui.button("How to get an API key").clicked() {
-                            self.active_tab = ActiveTab::Help;
+                            self.set_active_tab(ActiveTab::Help);
                         }
                     });
                 } else {
@@ -630,8 +651,13 @@ impl SafeUsbApp {
                     );
                     ui.add_space(10.0);
                     if primary_button(ui, "Continue to Drive Selection", true).clicked() {
-                        self.setup_step = SetupStep::DriveAndScan;
+                        self.set_setup_step(SetupStep::DriveAndScan);
                     }
+                }
+
+                if self.validating {
+                    ui.add_space(8.0);
+                    render_activity_bar(ui);
                 }
 
                 ui.add_space(8.0);
@@ -656,7 +682,7 @@ impl SafeUsbApp {
                         .add_enabled(!busy, egui::Button::new("Change Mode / Key"))
                         .clicked()
                     {
-                        self.setup_step = SetupStep::ModeAndKey;
+                        self.set_setup_step(SetupStep::ModeAndKey);
                     }
                 });
             });
@@ -736,6 +762,10 @@ impl SafeUsbApp {
             });
 
             ui.add_space(6.0);
+            if busy {
+                render_activity_bar(ui);
+                ui.add_space(4.0);
+            }
             ui.label(egui::RichText::new(&self.scan_status).small().color(TEXT_PRIMARY));
             if !self.notice.is_empty() {
                 ui.label(
@@ -875,6 +905,14 @@ impl eframe::App for SafeUsbApp {
             )
             .show(ctx, |ui| {
                 self.render_header(ui, ctx);
+                let elapsed = self.transition_start.elapsed().as_secs_f32();
+                let t = (elapsed / MOTION_DURATION_SECS).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                if t < 1.0 {
+                    ctx.request_repaint();
+                }
+                ui.add_space((1.0 - eased) * 14.0);
+                ui.set_opacity(eased);
                 match self.active_tab {
                     ActiveTab::Scan => self.render_scan_tab(ui),
                     ActiveTab::Help => self.render_help_tab(ui),
@@ -920,6 +958,7 @@ fn apply_modern_style(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     let mut style = (*ctx.style()).clone();
+    style.animation_time = MOTION_DURATION_SECS;
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.interact_size = egui::vec2(40.0, 24.0);
@@ -976,6 +1015,22 @@ fn card_frame() -> egui::Frame {
         .stroke(egui::Stroke::new(1.0_f32, BORDER_GRAY))
         .rounding(egui::Rounding::same(8.0))
         .inner_margin(egui::Margin::same(14.0))
+}
+
+fn render_activity_bar(ui: &mut egui::Ui) {
+    let desired_size = egui::vec2(ui.available_width(), 4.0);
+    let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, egui::Rounding::same(2.0), SURFACE_GRAY);
+
+    let time = ui.ctx().input(|i| i.time) as f32;
+    let phase = (time / MOTION_DURATION_SECS).fract();
+    let eased = 0.5 - 0.5 * (phase * std::f32::consts::PI * 2.0).cos();
+    let bar_width = (rect.width() * 0.28).max(48.0);
+    let x = rect.left() + (rect.width() - bar_width) * eased;
+    let bar_rect = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(bar_width, rect.height()));
+    painter.rect_filled(bar_rect, egui::Rounding::same(2.0), ACCENT_DARK);
+    ui.ctx().request_repaint();
 }
 
 fn severity_color(severity: FindingSeverity) -> egui::Color32 {
