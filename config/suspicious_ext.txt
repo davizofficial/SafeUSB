@@ -3,8 +3,15 @@
 .bat
 .cmd
 .pif
+.ps1
+.hta
+.msi
+.dll
 
-# Medium risk
+# Shortcut and script risk
+.lnk
 .js
 .vbs
+.wsf
 .scr
+.reg
