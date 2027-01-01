@@ -346,7 +346,7 @@ mod tests {
             })
             .collect();
         assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].status, "RISKY — extension");
+        assert_eq!(findings[0].status, "RISKY - extension");
         assert!(findings[0].hash.is_some());
 
         let _ = fs::remove_dir_all(&dir);
