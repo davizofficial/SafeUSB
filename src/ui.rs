@@ -12,10 +12,6 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use serde::Serialize;
 
-use crate::admin::is_admin;
-#[cfg(target_os = "windows")]
-use crate::admin::restart_as_admin;
-use crate::config::load_extensions;
 use crate::credentials::{delete_settings, load_api_key, save_api_key};
 use crate::paths::gui_log_path;
 use crate::scanner::{run_scan, FindingSeverity, ScanEvent, ScanFinding};
@@ -38,22 +34,14 @@ const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(107, 114, 128);
 const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(45, 52, 64);
 
 const API_GUIDE: &str = "\
-1. Click 'Create VirusTotal Account' and register your own account.
-2. Verify your email if requested, then sign in.
-3. Open your avatar/profile menu at the top right and select 'API key'.
-4. Copy your own API key, not a profile URL or another person's key.
-5. Paste it into SafeUSB and click 'Validate & Continue'.
-6. After validation succeeds, select a drive and click 'Start Scan', or enable
-   automatic USB scanning. Alternatively, select Local Scan Only.
+1. Click 'Create Account' and sign up on VirusTotal.
+2. Verify your email, then sign in.
+3. Open your profile menu at the top right and click 'API key'.
+4. Copy your API key and paste it into SafeUSB.
+5. Click 'Continue' to verify your key and start scanning.
 
-Your key is confidential and is kept in memory only while SafeUSB is running
-unless 'Remember Key' is enabled.
-Validation contacts VirusTotal's authenticated user endpoint. File lookups send
-SHA-256 hashes of risky-extension files, not file contents.
-
-Requests are spaced at least 16 seconds apart, including validation.
-A quota or access error stops online requests for that client session.
-Unknown or zero detections does NOT mean a file is safe.";
+Only file hashes (SHA-256) of risky files are checked online.
+Your actual files are never uploaded.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanMode {
@@ -110,7 +98,6 @@ pub struct SafeUsbApp {
     active_tab: ActiveTab,
     setup_step: SetupStep,
     transition_start: Instant,
-    is_admin_mode: bool,
     mode: ScanMode,
     api_key: String,
     show_key: bool,
@@ -164,16 +151,15 @@ impl SafeUsbApp {
 
         let saved_key = load_api_key().unwrap_or_default();
         let key_status = if saved_key.is_empty() {
-            "Enter your VirusTotal API key or choose Local Scan Only to continue.".to_string()
+            "Enter your API key or choose Offline Scan Only.".to_string()
         } else {
-            "Saved API key loaded. Validating with VirusTotal...".to_string()
+            "Checking saved API key...".to_string()
         };
 
         let mut app = Self {
             active_tab: ActiveTab::Scan,
             setup_step: SetupStep::ModeAndKey,
             transition_start: Instant::now(),
-            is_admin_mode: is_admin(),
             mode: ScanMode::Online,
             api_key: saved_key.clone(),
             show_key: false,
@@ -181,8 +167,8 @@ impl SafeUsbApp {
             auto_scan: false,
             selected_path: String::new(),
             key_status,
-            monitor_status: "Monitoring external USB storage...".to_string(),
-            scan_status: "Select a USB drive or folder to start scanning.".to_string(),
+            monitor_status: "Waiting for USB drive...".to_string(),
+            scan_status: "Ready to scan.".to_string(),
             notice: String::new(),
             log_path,
             tracker: DriveTracker::default(),
@@ -237,7 +223,7 @@ impl SafeUsbApp {
         self.validated_client = None;
         self.validating = false;
         self.auto_scan = false;
-        self.key_status = "API key changed. Validate it before starting online scans.".to_string();
+        self.key_status = "API key changed. Click Continue to verify.".to_string();
     }
 
     fn on_mode_changed(&mut self) {
@@ -247,14 +233,12 @@ impl SafeUsbApp {
         }
         self.validating = false;
         self.key_status = match self.mode {
-            ScanMode::Local => {
-                "Local-only mode: extension and heuristic checks without internet.".to_string()
-            }
+            ScanMode::Local => "Scans USB files locally without internet.".to_string(),
             ScanMode::Online => {
                 if self.validated_client.is_some() {
-                    "API key validated.".to_string()
+                    "API key ready.".to_string()
                 } else {
-                    "Validate your VirusTotal API key before scanning.".to_string()
+                    "Enter your VirusTotal API key to continue.".to_string()
                 }
             }
         };
@@ -289,8 +273,7 @@ impl SafeUsbApp {
         let revision = self.validation_revision;
         let stop = Arc::new(AtomicBool::new(false));
         self.validation_stop = Some(Arc::clone(&stop));
-        self.key_status =
-            "Validating API key in the background (API pacing may apply)...".to_string();
+        self.key_status = "Checking API key...".to_string();
 
         let tx = self.event_tx.clone();
         thread::spawn(move || {
@@ -316,8 +299,7 @@ impl SafeUsbApp {
         match outcome {
             ValidationOutcome::Valid => {
                 self.validated_client = Some(client);
-                self.key_status =
-                    "API key validated. Automatic USB scanning is active.".to_string();
+                self.key_status = "API key ready.".to_string();
                 if self.remember_key {
                     let _ = save_api_key(&self.api_key);
                 }
@@ -328,13 +310,13 @@ impl SafeUsbApp {
             ValidationOutcome::Error(err) => {
                 self.validated_client = None;
                 let label = match err.kind {
-                    ApiErrorKind::Auth => "Invalid key or access denied",
-                    ApiErrorKind::Quota => "Quota exceeded",
+                    ApiErrorKind::Auth => "Invalid API key",
+                    ApiErrorKind::Quota => "API limit reached",
                     ApiErrorKind::Connection => "Connection failed",
-                    ApiErrorKind::Cancelled => "Validation cancelled",
-                    _ => "Validation failed",
+                    ApiErrorKind::Cancelled => "Cancelled",
+                    _ => "Check failed",
                 };
-                self.key_status = format!("{label}: {}. You can retry.", err.message);
+                self.key_status = format!("{label}. Please try again.");
             }
         }
     }
@@ -345,7 +327,7 @@ impl SafeUsbApp {
         self.validated_client = None;
         self.auto_scan = false;
         self.set_setup_step(SetupStep::ModeAndKey);
-        self.key_status = "Saved API key removed. Enter a new key or use Local Scan Only.".to_string();
+        self.key_status = "Saved key removed.".to_string();
     }
 
     fn toggle_monitor(&mut self) {
@@ -353,10 +335,9 @@ impl SafeUsbApp {
         self.monitor_enabled.store(enabled, Ordering::Relaxed);
         if enabled {
             self.tracker = DriveTracker::default();
-            self.monitor_status = "Monitoring external USB storage...".to_string();
+            self.monitor_status = "Waiting for USB drive...".to_string();
         } else {
-            self.monitor_status =
-                "Monitoring paused. Current scans are not cancelled.".to_string();
+            self.monitor_status = "Monitoring paused.".to_string();
         }
     }
 
@@ -396,14 +377,14 @@ impl SafeUsbApp {
             client,
             stop,
         });
-        self.scan_status = format!("Queued: {display} ({} active)", self.jobs.len());
+        self.scan_status = format!("Scanning queued: {display}");
     }
 
     fn cancel_scans(&mut self) {
         for stop in self.jobs.values() {
             stop.store(true, Ordering::Relaxed);
         }
-        self.scan_status = "Cancellation requested...".to_string();
+        self.scan_status = "Stopping scan...".to_string();
     }
 
     fn handle_drives(&mut self, entries: Vec<UsbEntry>) {
@@ -433,9 +414,9 @@ impl SafeUsbApp {
         }
 
         if self.detected_paths.is_empty() {
-            self.monitor_status = "No ready USB drives detected yet.".to_string();
+            self.monitor_status = "Waiting for USB drive...".to_string();
         } else {
-            self.monitor_status = format!("{} USB drive(s) ready.", self.detected_paths.len());
+            self.monitor_status = format!("{} USB drive(s) ready", self.detected_paths.len());
         }
 
         if self.auto_scan {
@@ -484,13 +465,13 @@ impl SafeUsbApp {
     fn handle_scan_event(&mut self, event: ScanEvent) {
         match event {
             ScanEvent::Started(path) => {
-                self.scan_status = format!("Scanning: {}", path.display());
+                self.scan_status = format!("Scanning {}", path.display());
             }
-            ScanEvent::Progress { path, files } => {
-                self.scan_status = format!("{files} files checked - {path}");
+            ScanEvent::Progress { files, .. } => {
+                self.scan_status = format!("Scanning... {files} files checked");
             }
-            ScanEvent::Lookup(path) => {
-                self.scan_status = format!("Checking VirusTotal hash: {path}");
+            ScanEvent::Lookup(_) => {
+                self.scan_status = "Checking file hash online...".to_string();
             }
             ScanEvent::Finding(finding) => {
                 self.results.push_back(finding);
@@ -499,25 +480,29 @@ impl SafeUsbApp {
                 }
             }
             ScanEvent::Warning(msg) => {
-                self.notice = format!("Scan incomplete: {msg}");
+                self.notice = format!("Warning: {msg}");
             }
             ScanEvent::Summary(summary) => {
-                let state = if summary.cancelled {
-                    "Cancelled"
+                if summary.cancelled {
+                    self.scan_status = "Scan stopped.".to_string();
+                } else if summary.flagged == 0 && !summary.incomplete {
+                    self.scan_status = format!("Done: {} files checked, no threats found.", summary.files);
                 } else if summary.incomplete {
-                    "Finished (incomplete)"
+                    self.scan_status = format!(
+                        "Finished with warnings: {} files checked, {} flagged.",
+                        summary.files, summary.flagged
+                    );
                 } else {
-                    "Finished"
-                };
-                self.scan_status = format!(
-                    "{state}: {} files, {} flagged, {} read errors, {} unverified.",
-                    summary.files, summary.flagged, summary.errors, summary.online_errors
-                );
+                    self.scan_status = format!(
+                        "Done: {} files checked, {} flagged.",
+                        summary.files, summary.flagged
+                    );
+                }
             }
         }
     }
 
-    fn render_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn render_header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new("SafeUSB")
@@ -525,29 +510,6 @@ impl SafeUsbApp {
                     .strong()
                     .color(TEXT_PRIMARY),
             );
-            ui.add_space(6.0);
-            let role_text = if self.is_admin_mode {
-                "Administrator"
-            } else {
-                "Standard User"
-            };
-            let role_color = if self.is_admin_mode {
-                egui::Color32::from_rgb(22, 101, 52)
-            } else {
-                TEXT_MUTED
-            };
-            ui.label(egui::RichText::new(role_text).small().color(role_color));
-
-            #[cfg(target_os = "windows")]
-            if !self.is_admin_mode && ui.small_button("Run as Admin").clicked() {
-                if restart_as_admin() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                } else {
-                    self.notice =
-                        "Could not restart as Administrator. Accept the Windows UAC prompt."
-                            .to_string();
-                }
-            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut tab = self.active_tab;
@@ -559,7 +521,6 @@ impl SafeUsbApp {
             });
         });
 
-        let _ = ctx;
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(8.0);
@@ -581,14 +542,14 @@ impl SafeUsbApp {
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    egui::RichText::new("Step 1: Choose Protection Mode")
+                    egui::RichText::new("Choose Scan Mode")
                         .size(16.0)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Verify suspicious files with VirusTotal or scan locally without internet.",
+                        "Check USB files online with VirusTotal or scan offline.",
                     )
                     .small()
                     .color(TEXT_MUTED),
@@ -598,9 +559,9 @@ impl SafeUsbApp {
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui| {
                         let prev = self.mode;
-                        ui.radio_value(&mut self.mode, ScanMode::Online, "VirusTotal + Local Scan");
+                        ui.radio_value(&mut self.mode, ScanMode::Online, "Online Check (VirusTotal)");
                         ui.add_space(12.0);
-                        ui.radio_value(&mut self.mode, ScanMode::Local, "Local Scan Only");
+                        ui.radio_value(&mut self.mode, ScanMode::Local, "Offline Scan Only");
                         if self.mode != prev {
                             self.on_mode_changed();
                         }
@@ -615,7 +576,7 @@ impl SafeUsbApp {
                     ui.horizontal(|ui| {
                         let edit = egui::TextEdit::singleline(&mut self.api_key)
                             .password(!self.show_key)
-                            .hint_text("Paste your VirusTotal API key")
+                            .hint_text("Paste your API key here")
                             .desired_width(340.0);
                         if ui.add(edit).changed() {
                             self.on_key_changed();
@@ -625,32 +586,32 @@ impl SafeUsbApp {
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.remember_key, "Remember key on this device");
+                        ui.checkbox(&mut self.remember_key, "Save key");
                     });
 
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         let can_validate = !self.api_key.trim().is_empty() && !self.validating;
-                        if primary_button(ui, "Validate & Continue", can_validate).clicked() {
+                        if primary_button(ui, "Continue", can_validate).clicked() {
                             self.validate_key();
                         }
-                        if !self.api_key.trim().is_empty() && ui.button("Forget Key").clicked() {
+                        if !self.api_key.trim().is_empty() && ui.button("Remove Key").clicked() {
                             self.forget_key();
                         }
-                        if ui.button("How to get an API key").clicked() {
+                        if ui.button("Get an API key").clicked() {
                             self.set_active_tab(ActiveTab::Help);
                         }
                     });
                 } else {
                     ui.label(
                         egui::RichText::new(
-                            "Offline mode flags risky extensions, autorun.inf, and double-extension disguises.",
+                            "Checks for risky files, autorun.inf, and hidden file types.",
                         )
                         .small()
                         .color(TEXT_MUTED),
                     );
                     ui.add_space(10.0);
-                    if primary_button(ui, "Continue to Drive Selection", true).clicked() {
+                    if primary_button(ui, "Continue", true).clicked() {
                         self.set_setup_step(SetupStep::DriveAndScan);
                     }
                 }
@@ -673,13 +634,13 @@ impl SafeUsbApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let mode_label = match self.mode {
-                    ScanMode::Online => "Mode: VirusTotal + Local (Validated)",
-                    ScanMode::Local => "Mode: Local Scan Only",
+                    ScanMode::Online => "Online Check Ready",
+                    ScanMode::Local => "Offline Scan Only",
                 };
                 ui.label(egui::RichText::new(mode_label).small().strong().color(TEXT_PRIMARY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(!busy, egui::Button::new("Change Mode / Key"))
+                        .add_enabled(!busy, egui::Button::new("Change Mode"))
                         .clicked()
                     {
                         self.set_setup_step(SetupStep::ModeAndKey);
@@ -694,7 +655,7 @@ impl SafeUsbApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Step 2: Select USB Drive or Folder")
+                    egui::RichText::new("Select USB Drive")
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
@@ -707,7 +668,7 @@ impl SafeUsbApp {
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("drive_picker")
                     .selected_text(if self.selected_path.is_empty() {
-                        "Select detected USB drive..."
+                        "Choose a drive..."
                     } else {
                         &self.selected_path
                     })
@@ -719,7 +680,7 @@ impl SafeUsbApp {
                         }
                     });
 
-                if ui.button("Browse Folder").clicked() {
+                if ui.button("Browse").clicked() {
                     if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                         self.selected_path = folder.to_string_lossy().into_owned();
                     }
@@ -727,11 +688,11 @@ impl SafeUsbApp {
 
                 let can_start =
                     self.is_ready() && !self.selected_path.trim().is_empty() && !busy;
-                if primary_button(ui, "Start Scan", can_start).clicked() {
+                if primary_button(ui, "Scan Now", can_start).clicked() {
                     self.enqueue(PathBuf::from(&self.selected_path));
                 }
 
-                if busy && ui.button("Cancel Scan").clicked() {
+                if busy && ui.button("Stop").clicked() {
                     self.cancel_scans();
                 }
             });
@@ -741,7 +702,7 @@ impl SafeUsbApp {
                 if ui
                     .checkbox(
                         &mut self.auto_scan,
-                        "Automatically scan connected USB drives",
+                        "Auto-scan new USB drives",
                     )
                     .changed()
                 {
@@ -752,9 +713,9 @@ impl SafeUsbApp {
 
                 ui.add_space(12.0);
                 let monitor_label = if self.monitor_enabled.load(Ordering::Relaxed) {
-                    "Pause Monitoring"
+                    "Pause"
                 } else {
-                    "Resume Monitoring"
+                    "Resume"
                 };
                 if ui.button(monitor_label).clicked() {
                     self.toggle_monitor();
@@ -780,20 +741,9 @@ impl SafeUsbApp {
         self.render_results_table(ui);
 
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui.button("Clear Results").clicked() {
-                self.results.clear();
-            }
-            ui.label(
-                egui::RichText::new(format!(
-                    "Log: {} (showing latest {} rows)",
-                    self.log_path.display(),
-                    MAX_TABLE_ROWS
-                ))
-                .small()
-                .color(TEXT_MUTED),
-            );
-        });
+        if ui.button("Clear").clicked() {
+            self.results.clear();
+        }
     }
 
     fn render_results_table(&self, ui: &mut egui::Ui) {
@@ -808,13 +758,13 @@ impl SafeUsbApp {
                 .column(Column::remainder().at_least(150.0))
                 .header(24.0, |mut header| {
                     header.col(|ui| {
-                        ui.strong("File Path");
+                        ui.strong("File");
                     });
                     header.col(|ui| {
-                        ui.strong("Result");
+                        ui.strong("Status");
                     });
                     header.col(|ui| {
-                        ui.strong("Details");
+                        ui.strong("Info");
                     });
                 })
                 .body(|body| {
@@ -839,20 +789,20 @@ impl SafeUsbApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                egui::RichText::new("API & Security Guide")
+                egui::RichText::new("How to Get a VirusTotal API Key")
                     .size(16.0)
                     .strong()
                     .color(TEXT_PRIMARY),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Create VirusTotal Account").clicked() {
+                if ui.button("Create Account").clicked() {
                     let _ = open::that("https://www.virustotal.com/gui/join-us");
                 }
-                if ui.button("Sign In to VirusTotal").clicked() {
+                if ui.button("Sign In").clicked() {
                     let _ = open::that("https://www.virustotal.com/gui/sign-in");
                 }
-                if ui.button("Developer GitHub").clicked() {
+                if ui.button("GitHub").clicked() {
                     let _ = open::that("https://github.com/davizofficial");
                 }
             });
@@ -904,7 +854,7 @@ impl eframe::App for SafeUsbApp {
                     .inner_margin(egui::Margin::same(16.0)),
             )
             .show(ctx, |ui| {
-                self.render_header(ui, ctx);
+                self.render_header(ui);
                 let elapsed = self.transition_start.elapsed().as_secs_f32();
                 let t = (elapsed / MOTION_DURATION_SECS).clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - t).powi(3);
