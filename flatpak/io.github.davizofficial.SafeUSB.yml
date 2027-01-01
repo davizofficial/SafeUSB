@@ -1,0 +1,29 @@
+app-id: io.github.davizofficial.SafeUSB
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: safeusb
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=x11
+  - --socket=wayland
+  - --device=dri
+  - --filesystem=host:ro
+  - --filesystem=xdg-config/SafeUSB:create
+  - --filesystem=xdg-data/SafeUSB:create
+modules:
+  - name: safeusb
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+    build-commands:
+      - cargo build --release --offline
+      - install -Dm755 target/release/safeusb /app/bin/safeusb
+      - install -Dm644 flatpak/io.github.davizofficial.SafeUSB.desktop /app/share/applications/io.github.davizofficial.SafeUSB.desktop
+      - install -Dm644 flatpak/io.github.davizofficial.SafeUSB.metainfo.xml /app/share/metainfo/io.github.davizofficial.SafeUSB.metainfo.xml
+    sources:
+      - type: dir
+        path: ..
