@@ -24,6 +24,7 @@ modules:
       - install -Dm755 target/release/safeusb /app/bin/safeusb
       - install -Dm644 flatpak/io.github.davizofficial.SafeUSB.desktop /app/share/applications/io.github.davizofficial.SafeUSB.desktop
       - install -Dm644 flatpak/io.github.davizofficial.SafeUSB.metainfo.xml /app/share/metainfo/io.github.davizofficial.SafeUSB.metainfo.xml
+      - install -Dm644 flatpak/io.github.davizofficial.SafeUSB.svg /app/share/icons/hicolor/scalable/apps/io.github.davizofficial.SafeUSB.svg
     sources:
       - type: dir
         path: ..
