@@ -34,15 +34,13 @@ const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(31, 41, 55);
 const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(107, 114, 128);
 const ACCENT_DARK: egui::Color32 = egui::Color32::from_rgb(45, 52, 64);
 
-const API_GUIDE: &str = "\
-1. Click 'Create Account' and sign up on VirusTotal.
-2. Verify your email, then sign in.
-3. Open your profile menu at the top right and click 'API key'.
-4. Copy your API key and paste it into SafeUSB.
-5. Click 'Continue' to verify your key and start scanning.
-
-Only file hashes (SHA-256) of risky files are checked online.
-Your actual files are never uploaded.";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BadgeTone {
+    Safe,
+    Warning,
+    Danger,
+    Neutral,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanMode {
@@ -106,8 +104,10 @@ pub struct SafeUsbApp {
     auto_scan: bool,
     selected_path: String,
     key_status: String,
+    key_tone: BadgeTone,
     monitor_status: String,
     scan_status: String,
+    scan_tone: BadgeTone,
     notice: String,
     log_path: PathBuf,
     tracker: DriveTracker,
@@ -168,8 +168,14 @@ impl SafeUsbApp {
             auto_scan: false,
             selected_path: String::new(),
             key_status,
+            key_tone: if saved_key.is_empty() {
+                BadgeTone::Neutral
+            } else {
+                BadgeTone::Warning
+            },
             monitor_status: "Waiting for USB drive...".to_string(),
             scan_status: "Ready to scan.".to_string(),
+            scan_tone: BadgeTone::Neutral,
             notice: String::new(),
             log_path,
             tracker: DriveTracker::default(),
@@ -225,6 +231,7 @@ impl SafeUsbApp {
         self.validating = false;
         self.auto_scan = false;
         self.key_status = "API key changed. Click Continue to verify.".to_string();
+        self.key_tone = BadgeTone::Warning;
     }
 
     fn on_mode_changed(&mut self) {
@@ -233,16 +240,21 @@ impl SafeUsbApp {
             stop.store(true, Ordering::Relaxed);
         }
         self.validating = false;
-        self.key_status = match self.mode {
-            ScanMode::Local => "Scans USB files locally without internet.".to_string(),
+        match self.mode {
+            ScanMode::Local => {
+                self.key_status = "Scans USB files locally without internet.".to_string();
+                self.key_tone = BadgeTone::Neutral;
+            }
             ScanMode::Online => {
                 if self.validated_client.is_some() {
-                    "API key ready.".to_string()
+                    self.key_status = "API key ready.".to_string();
+                    self.key_tone = BadgeTone::Safe;
                 } else {
-                    "Enter your VirusTotal API key to continue.".to_string()
+                    self.key_status = "Enter your VirusTotal API key to continue.".to_string();
+                    self.key_tone = BadgeTone::Neutral;
                 }
             }
-        };
+        }
     }
 
     fn validate_key(&mut self) {
@@ -275,6 +287,7 @@ impl SafeUsbApp {
         let stop = Arc::new(AtomicBool::new(false));
         self.validation_stop = Some(Arc::clone(&stop));
         self.key_status = "Checking API key...".to_string();
+        self.key_tone = BadgeTone::Neutral;
 
         let tx = self.event_tx.clone();
         thread::spawn(move || {
@@ -301,6 +314,7 @@ impl SafeUsbApp {
             ValidationOutcome::Valid => {
                 self.validated_client = Some(client);
                 self.key_status = "API key ready.".to_string();
+                self.key_tone = BadgeTone::Safe;
                 if self.remember_key {
                     let _ = save_api_key(&self.api_key);
                 }
@@ -310,14 +324,15 @@ impl SafeUsbApp {
             }
             ValidationOutcome::Error(err) => {
                 self.validated_client = None;
-                let label = match err.kind {
-                    ApiErrorKind::Auth => "Invalid API key",
-                    ApiErrorKind::Quota => "API limit reached",
-                    ApiErrorKind::Connection => "Connection failed",
-                    ApiErrorKind::Cancelled => "Cancelled",
-                    _ => "Check failed",
+                let (label, tone) = match err.kind {
+                    ApiErrorKind::Auth => ("Invalid API key", BadgeTone::Danger),
+                    ApiErrorKind::Quota => ("API limit reached", BadgeTone::Warning),
+                    ApiErrorKind::Connection => ("Connection failed", BadgeTone::Danger),
+                    ApiErrorKind::Cancelled => ("Cancelled", BadgeTone::Neutral),
+                    _ => ("Check failed", BadgeTone::Danger),
                 };
                 self.key_status = format!("{label}. Please try again.");
+                self.key_tone = tone;
             }
         }
     }
@@ -329,6 +344,7 @@ impl SafeUsbApp {
         self.auto_scan = false;
         self.set_setup_step(SetupStep::ModeAndKey);
         self.key_status = "Saved key removed.".to_string();
+        self.key_tone = BadgeTone::Neutral;
     }
 
     fn toggle_monitor(&mut self) {
@@ -379,6 +395,7 @@ impl SafeUsbApp {
             stop,
         });
         self.scan_status = format!("Scanning queued: {display}");
+        self.scan_tone = BadgeTone::Neutral;
     }
 
     fn cancel_scans(&mut self) {
@@ -386,6 +403,7 @@ impl SafeUsbApp {
             stop.store(true, Ordering::Relaxed);
         }
         self.scan_status = "Stopping scan...".to_string();
+        self.scan_tone = BadgeTone::Warning;
     }
 
     fn handle_drives(&mut self, entries: Vec<UsbEntry>) {
@@ -452,6 +470,7 @@ impl SafeUsbApp {
                             self.key_status = format!(
                                 "{message}. Fix the issue and validate again, or use Local Scan Only."
                             );
+                            self.key_tone = BadgeTone::Danger;
                         }
                     }
                 }
@@ -467,12 +486,15 @@ impl SafeUsbApp {
         match event {
             ScanEvent::Started(path) => {
                 self.scan_status = format!("Scanning {}", path.display());
+                self.scan_tone = BadgeTone::Neutral;
             }
             ScanEvent::Progress { files, .. } => {
                 self.scan_status = format!("Scanning... {files} files checked");
+                self.scan_tone = BadgeTone::Neutral;
             }
             ScanEvent::Lookup(_) => {
                 self.scan_status = "Checking file hash online...".to_string();
+                self.scan_tone = BadgeTone::Neutral;
             }
             ScanEvent::Finding(finding) => {
                 self.results.push_back(finding);
@@ -486,18 +508,23 @@ impl SafeUsbApp {
             ScanEvent::Summary(summary) => {
                 if summary.cancelled {
                     self.scan_status = "Scan stopped.".to_string();
+                    self.scan_tone = BadgeTone::Neutral;
+                } else if summary.malicious > 0 {
+                    self.scan_status = format!(
+                        "Threat detected: {} files checked, {} malicious.",
+                        summary.files, summary.malicious
+                    );
+                    self.scan_tone = BadgeTone::Danger;
                 } else if summary.flagged == 0 && !summary.incomplete {
-                    self.scan_status = format!("Done: {} files checked, no threats found.", summary.files);
-                } else if summary.incomplete {
+                    self.scan_status =
+                        format!("Safe: {} files checked, no threats found.", summary.files);
+                    self.scan_tone = BadgeTone::Safe;
+                } else {
                     self.scan_status = format!(
                         "Finished with warnings: {} files checked, {} flagged.",
                         summary.files, summary.flagged
                     );
-                } else {
-                    self.scan_status = format!(
-                        "Done: {} files checked, {} flagged.",
-                        summary.files, summary.flagged
-                    );
+                    self.scan_tone = BadgeTone::Warning;
                 }
             }
         }
@@ -622,8 +649,8 @@ impl SafeUsbApp {
                     render_activity_bar(ui);
                 }
 
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(&self.key_status).small().color(TEXT_MUTED));
+                ui.add_space(10.0);
+                render_badge(ui, &self.key_status, self.key_tone);
             });
         });
     }
@@ -634,11 +661,11 @@ impl SafeUsbApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let mode_label = match self.mode {
-                    ScanMode::Online => "Online Check Ready",
-                    ScanMode::Local => "Offline Scan Only",
+                let (mode_label, mode_tone) = match self.mode {
+                    ScanMode::Online => ("Online Check Ready", BadgeTone::Safe),
+                    ScanMode::Local => ("Offline Scan Only", BadgeTone::Warning),
                 };
-                ui.label(egui::RichText::new(mode_label).small().strong().color(TEXT_PRIMARY));
+                render_badge(ui, mode_label, mode_tone);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(!busy, egui::Button::new("Change Mode"))
@@ -661,7 +688,16 @@ impl SafeUsbApp {
                         .color(TEXT_PRIMARY),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(&self.monitor_status).small().color(TEXT_MUTED));
+                    if self.detected_paths.is_empty() {
+                        if self.monitor_enabled.load(Ordering::Relaxed) {
+                            render_badge(ui, &self.monitor_status, BadgeTone::Warning);
+                            render_usb_waiting_dots(ui);
+                        } else {
+                            render_badge(ui, &self.monitor_status, BadgeTone::Neutral);
+                        }
+                    } else {
+                        render_badge(ui, &self.monitor_status, BadgeTone::Safe);
+                    }
                 });
             });
 
@@ -723,18 +759,15 @@ impl SafeUsbApp {
                 }
             });
 
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             if busy {
                 render_activity_bar(ui);
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
-            ui.label(egui::RichText::new(&self.scan_status).small().color(TEXT_PRIMARY));
+            render_badge(ui, &self.scan_status, self.scan_tone);
             if !self.notice.is_empty() {
-                ui.label(
-                    egui::RichText::new(&self.notice)
-                        .small()
-                        .color(egui::Color32::from_rgb(185, 28, 28)),
-                );
+                ui.add_space(4.0);
+                render_badge(ui, &self.notice, BadgeTone::Danger);
             }
         });
 
@@ -769,14 +802,14 @@ impl SafeUsbApp {
                     });
                 })
                 .body(|body| {
-                    body.rows(22.0, self.results.len(), |mut row| {
+                    body.rows(26.0, self.results.len(), |mut row| {
                         let finding = &self.results[row.index()];
-                        let color = severity_color(finding.severity);
+                        let tone = tone_for_severity(finding.severity);
                         row.col(|ui| {
                             ui.label(egui::RichText::new(&finding.path).color(TEXT_PRIMARY));
                         });
                         row.col(|ui| {
-                            ui.label(egui::RichText::new(&finding.status).strong().color(color));
+                            render_badge(ui, &finding.status, tone);
                         });
                         row.col(|ui| {
                             ui.label(egui::RichText::new(&finding.detail).color(TEXT_MUTED));
@@ -787,60 +820,80 @@ impl SafeUsbApp {
     }
 
     fn render_help_tab(&self, ui: &mut egui::Ui) {
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                egui::RichText::new("How to Get a VirusTotal API Key")
-                    .size(16.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Create Account").clicked() {
-                    let _ = open::that("https://www.virustotal.com/gui/join-us");
-                }
-                if ui.button("Sign In").clicked() {
-                    let _ = open::that("https://www.virustotal.com/gui/sign-in");
-                }
-                if ui.button("GitHub").clicked() {
-                    let _ = open::that("https://github.com/davizofficial");
-                }
-            });
-            ui.add_space(8.0);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new("How to Get a VirusTotal API Key")
+                        .size(16.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(
+                    egui::RichText::new("Follow these steps to enable online malware checks.")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(12.0);
 
-            egui::ScrollArea::vertical()
-                .max_height(280.0)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut API_GUIDE.to_string())
-                            .desired_width(f32::INFINITY)
-                            .interactive(false),
-                    );
-                });
+                render_guide_step(ui, "1", "Create an Account", "Open VirusTotal and register a free personal account.");
+                render_guide_step(ui, "2", "Verify and Sign In", "Confirm your email address, then sign in to your account.");
+                render_guide_step(ui, "3", "Open API Key Menu", "Click your profile avatar at the top right and select API key.");
+                render_guide_step(ui, "4", "Copy Your Key", "Copy your personal API key string (not the profile URL).");
+                render_guide_step(ui, "5", "Connect to SafeUSB", "Paste the key in the Scanner tab and click Continue.");
 
-            ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new(
-                    "Keep OS real-time antivirus enabled and disable AutoPlay. SafeUSB scans drives \
-                     before you open files, but does not install kernel policies or block BadUSB devices.",
-                )
-                .small()
-                .color(TEXT_MUTED),
-            );
-
-            #[cfg(target_os = "windows")]
-            {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Open Windows Security").clicked() {
-                        let _ = open::that("windowsdefender:");
+                    if primary_button(ui, "Create Account", true).clicked() {
+                        let _ = open::that("https://www.virustotal.com/gui/join-us");
                     }
-                    if ui.button("AutoPlay Settings").clicked() {
-                        let _ = open::that("ms-settings:autoplay");
+                    if ui.button("Sign In").clicked() {
+                        let _ = open::that("https://www.virustotal.com/gui/sign-in");
+                    }
+                    if ui.button("GitHub").clicked() {
+                        let _ = open::that("https://github.com/davizofficial");
                     }
                 });
-            }
+            });
+
+            ui.add_space(10.0);
+
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new("Privacy & Safety")
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    render_badge(ui, "No File Uploads", BadgeTone::Safe);
+                    render_badge(ui, "SHA-256 Hash Only", BadgeTone::Neutral);
+                    render_badge(ui, "Keep Antivirus On", BadgeTone::Warning);
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "SafeUSB checks suspicious files before you open them and never uploads your file contents.",
+                    )
+                    .small()
+                    .color(TEXT_MUTED),
+                );
+
+                #[cfg(target_os = "windows")]
+                {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Open Windows Security").clicked() {
+                            let _ = open::that("windowsdefender:");
+                        }
+                        if ui.button("AutoPlay Settings").clicked() {
+                            let _ = open::that("ms-settings:autoplay");
+                        }
+                    });
+                }
+            });
         });
     }
 }
@@ -968,6 +1021,75 @@ fn card_frame() -> egui::Frame {
         .inner_margin(egui::Margin::same(14.0))
 }
 
+fn render_guide_step(ui: &mut egui::Ui, number: &str, title: &str, description: &str) {
+    ui.horizontal(|ui| {
+        egui::Frame::none()
+            .fill(SURFACE_GRAY)
+            .stroke(egui::Stroke::new(1.0_f32, BORDER_GRAY))
+            .rounding(egui::Rounding::same(12.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(number).small().strong().color(TEXT_PRIMARY));
+            });
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new(title).strong().color(TEXT_PRIMARY));
+            ui.label(egui::RichText::new(description).small().color(TEXT_MUTED));
+        });
+    });
+    ui.add_space(6.0);
+}
+
+fn render_badge(ui: &mut egui::Ui, text: &str, tone: BadgeTone) {
+    let (bg, border, fg) = badge_palette(tone);
+    egui::Frame::none()
+        .fill(bg)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .rounding(egui::Rounding::same(6.0))
+        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).small().strong().color(fg));
+        });
+}
+
+fn badge_palette(tone: BadgeTone) -> (egui::Color32, egui::Color32, egui::Color32) {
+    match tone {
+        BadgeTone::Safe => (
+            egui::Color32::from_rgb(220, 252, 231),
+            egui::Color32::from_rgb(187, 247, 208),
+            egui::Color32::from_rgb(22, 101, 52),
+        ),
+        BadgeTone::Warning => (
+            egui::Color32::from_rgb(254, 243, 199),
+            egui::Color32::from_rgb(253, 230, 138),
+            egui::Color32::from_rgb(146, 64, 14),
+        ),
+        BadgeTone::Danger => (
+            egui::Color32::from_rgb(254, 226, 226),
+            egui::Color32::from_rgb(254, 202, 202),
+            egui::Color32::from_rgb(153, 27, 27),
+        ),
+        BadgeTone::Neutral => (SURFACE_GRAY, BORDER_GRAY, TEXT_PRIMARY),
+    }
+}
+
+fn render_usb_waiting_dots(ui: &mut egui::Ui) {
+    let desired = egui::vec2(28.0, 16.0);
+    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let time = ui.ctx().input(|i| i.time) as f32;
+    for idx in 0..3 {
+        let phase = ((time / MOTION_DURATION_SECS) - (idx as f32 * 0.2)).fract();
+        let wave = 0.5 - 0.5 * (phase * std::f32::consts::PI * 2.0).cos();
+        let cx = rect.left() + 5.0 + (idx as f32 * 9.0);
+        let cy = rect.center().y - wave * 3.0;
+        let alpha = (110.0 + wave * 145.0) as u8;
+        let color = egui::Color32::from_rgba_unmultiplied(146, 64, 14, alpha);
+        painter.circle_filled(egui::pos2(cx, cy), 2.5, color);
+    }
+    ui.ctx().request_repaint();
+}
+
 fn render_activity_bar(ui: &mut egui::Ui) {
     let desired_size = egui::vec2(ui.available_width(), 4.0);
     let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
@@ -984,12 +1106,11 @@ fn render_activity_bar(ui: &mut egui::Ui) {
     ui.ctx().request_repaint();
 }
 
-fn severity_color(severity: FindingSeverity) -> egui::Color32 {
+fn tone_for_severity(severity: FindingSeverity) -> BadgeTone {
     match severity {
-        FindingSeverity::Malicious => egui::Color32::from_rgb(185, 28, 28),
-        FindingSeverity::Suspicious => egui::Color32::from_rgb(194, 65, 12),
-        FindingSeverity::Warning => egui::Color32::from_rgb(161, 98, 7),
-        FindingSeverity::Clean => egui::Color32::from_rgb(21, 128, 61),
+        FindingSeverity::Malicious => BadgeTone::Danger,
+        FindingSeverity::Suspicious | FindingSeverity::Warning => BadgeTone::Warning,
+        FindingSeverity::Clean => BadgeTone::Safe,
     }
 }
 
