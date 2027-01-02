@@ -3,6 +3,7 @@
 mod admin;
 mod config;
 mod credentials;
+mod offline_db;
 mod paths;
 mod scanner;
 mod ui;
