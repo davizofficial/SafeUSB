@@ -8,6 +8,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::config::{classify_local_risk, LocalRiskKind};
+use crate::offline_db::OfflineHashDb;
 use crate::virustotal::{LookupOutcome, VirusTotalClient};
 
 const HASH_CHUNK_SIZE: usize = 1024 * 1024;
@@ -57,6 +58,7 @@ pub fn run_scan(
     directory: &Path,
     extensions: &HashSet<String>,
     client: Option<&VirusTotalClient>,
+    offline_db: Option<&OfflineHashDb>,
     stop: &AtomicBool,
     mut emit: impl FnMut(ScanEvent),
 ) -> ScanSummary {
@@ -156,6 +158,7 @@ pub fn run_scan(
                 digest,
                 risk_kind,
                 client,
+                offline_db,
                 stop,
                 &mut summary,
                 &mut emit,
@@ -177,10 +180,22 @@ fn evaluate_finding(
     digest: String,
     risk_kind: LocalRiskKind,
     client: Option<&VirusTotalClient>,
+    offline_db: Option<&OfflineHashDb>,
     stop: &AtomicBool,
     summary: &mut ScanSummary,
     emit: &mut impl FnMut(ScanEvent),
 ) -> ScanFinding {
+    if offline_db.is_some_and(|db| db.contains_hex(&digest)) {
+        summary.malicious += 1;
+        return ScanFinding {
+            path,
+            hash: Some(digest),
+            status: "MALICIOUS (Offline DB)".to_string(),
+            detail: "Matched known malware hash in offline database; do not open".to_string(),
+            severity: FindingSeverity::Malicious,
+        };
+    }
+
     let Some(vt) = client else {
         summary.incomplete = true;
         return match risk_kind {
@@ -331,7 +346,7 @@ mod tests {
         let exts = parse_extensions(".exe\n");
         let stop = AtomicBool::new(false);
         let mut events = Vec::new();
-        let summary = run_scan(&dir, &exts, None, &stop, |ev| events.push(ev));
+        let summary = run_scan(&dir, &exts, None, None, &stop, |ev| events.push(ev));
 
         assert_eq!(summary.files, 2);
         assert_eq!(summary.flagged, 1);
@@ -357,7 +372,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let exts = parse_extensions(".exe\n");
         let stop = AtomicBool::new(true);
-        let summary = run_scan(&dir, &exts, None, &stop, |_| {});
+        let summary = run_scan(&dir, &exts, None, None, &stop, |_| {});
         assert!(summary.cancelled);
         assert!(summary.incomplete);
         assert_eq!(summary.files, 0);
