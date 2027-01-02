@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::config::load_extensions;
 use crate::credentials::{delete_settings, load_api_key, save_api_key};
+use crate::offline_db::{import_hash_list, OfflineHashDb};
 use crate::paths::gui_log_path;
 use crate::scanner::{run_scan, FindingSeverity, ScanEvent, ScanFinding};
 use crate::usb::{detect_usb_entries, DriveTracker, UsbEntry};
@@ -79,6 +80,7 @@ enum AppEvent {
         client: Arc<VirusTotalClient>,
         message: String,
     },
+    DbImported(Result<usize, String>),
     LogError(String),
     Done {
         identity: PathBuf,
@@ -118,6 +120,8 @@ pub struct SafeUsbApp {
     validation_stop: Option<Arc<AtomicBool>>,
     validation_revision: u64,
     validating: bool,
+    offline_db_count: u64,
+    importing_db: bool,
     results: VecDeque<ScanFinding>,
     closed: Arc<AtomicBool>,
     monitor_enabled: Arc<AtomicBool>,
@@ -186,6 +190,8 @@ impl SafeUsbApp {
             validation_stop: None,
             validation_revision: 0,
             validating: false,
+            offline_db_count: OfflineHashDb::load().total_count(),
+            importing_db: false,
             results: VecDeque::new(),
             closed,
             monitor_enabled,
@@ -347,6 +353,21 @@ impl SafeUsbApp {
         self.key_tone = BadgeTone::Neutral;
     }
 
+    fn start_import_hash_list(&mut self, source: PathBuf) {
+        if self.importing_db {
+            return;
+        }
+        self.importing_db = true;
+        self.key_status = "Importing SHA-256 hash list...".to_string();
+        self.key_tone = BadgeTone::Neutral;
+        let tx = self.event_tx.clone();
+        let ctx_tx = tx;
+        thread::spawn(move || {
+            let result = import_hash_list(&source);
+            let _ = ctx_tx.send(AppEvent::DbImported(result));
+        });
+    }
+
     fn toggle_monitor(&mut self) {
         let enabled = !self.monitor_enabled.load(Ordering::Relaxed);
         self.monitor_enabled.store(enabled, Ordering::Relaxed);
@@ -470,6 +491,20 @@ impl SafeUsbApp {
                             self.key_status = format!(
                                 "{message}. Fix the issue and validate again, or use Local Scan Only."
                             );
+                            self.key_tone = BadgeTone::Danger;
+                        }
+                    }
+                }
+                AppEvent::DbImported(result) => {
+                    self.importing_db = false;
+                    match result {
+                        Ok(count) => {
+                            self.offline_db_count = OfflineHashDb::load().total_count();
+                            self.key_status = format!("Offline database updated ({count} hashes).");
+                            self.key_tone = BadgeTone::Safe;
+                        }
+                        Err(err) => {
+                            self.key_status = err;
                             self.key_tone = BadgeTone::Danger;
                         }
                     }
@@ -633,18 +668,39 @@ impl SafeUsbApp {
                 } else {
                     ui.label(
                         egui::RichText::new(
-                            "Checks for risky files, autorun.inf, and hidden file types.",
+                            "Checks offline hash database, autorun.inf, double extensions, and risky files.",
                         )
                         .small()
                         .color(TEXT_MUTED),
                     );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let db_text = format!("Offline DB: {} hashes", self.offline_db_count);
+                        let db_tone = if self.offline_db_count > 10 {
+                            BadgeTone::Safe
+                        } else {
+                            BadgeTone::Neutral
+                        };
+                        render_badge(ui, &db_text, db_tone);
+                        if ui
+                            .add_enabled(!self.importing_db, egui::Button::new("Import Hash List"))
+                            .clicked()
+                        {
+                            if let Some(file) = rfd::FileDialog::new()
+                                .add_filter("SHA-256 list", &["txt", "csv"])
+                                .pick_file()
+                            {
+                                self.start_import_hash_list(file);
+                            }
+                        }
+                    });
                     ui.add_space(10.0);
                     if primary_button(ui, "Continue", true).clicked() {
                         self.set_setup_step(SetupStep::DriveAndScan);
                     }
                 }
 
-                if self.validating {
+                if self.validating || self.importing_db {
                     ui.add_space(8.0);
                     render_activity_bar(ui);
                 }
@@ -875,7 +931,9 @@ impl SafeUsbApp {
                 ui.add_space(6.0);
                 ui.label(
                     egui::RichText::new(
-                        "SafeUSB checks suspicious files before you open them and never uploads your file contents.",
+                        "SafeUSB checks suspicious files before you open them and never uploads your file contents. \
+                         For large-scale offline detection, import any SHA-256 .txt or .csv list (such as a MalwareBazaar export) \
+                         using Import Hash List in Offline Scan Only mode.",
                     )
                     .small()
                     .color(TEXT_MUTED),
@@ -1155,10 +1213,12 @@ fn spawn_worker_thread(
 ) {
     thread::spawn(move || {
         let extensions = load_extensions();
+        let mut offline_db = OfflineHashDb::load();
         while !closed.load(Ordering::Relaxed) {
             let Ok(task) = rx.recv_timeout(Duration::from_millis(300)) else {
                 continue;
             };
+            offline_db.reload();
             let directory_str = task.path.to_string_lossy().into_owned();
             let _ = tx.send(AppEvent::Scan(ScanEvent::Started(task.path.clone())));
             ctx.request_repaint();
@@ -1170,6 +1230,7 @@ fn spawn_worker_thread(
                 &task.path,
                 &extensions,
                 task.client.as_deref(),
+                Some(&offline_db),
                 &task.stop,
                 |event| {
                     if let ScanEvent::Progress { .. } = &event {
